@@ -36,9 +36,9 @@ async function processLogFile(logPath, totals, daily) {
         return;
       }
       if (entry.partial) return;
-      const { file } = entry;
+      const { file, firmware } = entry;
       if (!file) return;
-      const meta = parseDownloadMetadata(file);
+      const meta = firmware?.codename && firmware?.version ? firmware : parseDownloadMetadata(file);
       if (!meta) return;
       const timestamp = Date.parse(entry.timestamp || 0) || Date.now();
       const dayKey = toDateKey(timestamp);

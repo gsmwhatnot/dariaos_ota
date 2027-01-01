@@ -11,6 +11,8 @@ const catalogRouter = require('./routes/catalog');
 const usersRouter = require('./routes/users');
 const reportsRouter = require('./routes/reports');
 const systemRouter = require('./routes/system');
+const targetedReleasesRouter = require('./routes/targetedReleases');
+const targetedReleases = require('./stores/targetedReleaseStore');
 const { handleDownload } = require('./server/downloadController');
 
 const basePath = config.basePath || '';
@@ -98,6 +100,19 @@ async function start() {
 
   registerGet(app, '/download/:file', downloadParamHandler);
 
+  registerGet(app, '/download/targeted/:id', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const release = await targetedReleases.get(req.params.id);
+    if (!release || !release.serials.length) {
+      res.status(404).json({ error: 'File not found' });
+      return;
+    }
+    await handleDownload(req, res, release.payload.filename, {
+      filePath: path.join(config.paths.uploads, 'targeted', `${release.id}.zip`),
+      firmware: { codename: release.codename, version: release.payload.incremental }
+    });
+  });
+
   registerUse(app, '/api/auth', authRouter);
   registerUse(app, '/api/tools', toolsRouter);
   registerUse(app, '/api/firmware', firmwareRouter);
@@ -105,6 +120,7 @@ async function start() {
   registerUse(app, '/api/users', usersRouter);
   registerUse(app, '/api/reports', reportsRouter);
   registerUse(app, '/api/system', systemRouter);
+  registerUse(app, '/api/targeted-releases', targetedReleasesRouter);
 
   registerUse(app, '/api/v1', otaRouter);
   

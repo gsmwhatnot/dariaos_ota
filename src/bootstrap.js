@@ -23,6 +23,7 @@ async function bootstrap() {
   const uploadsFull = path.join(config.paths.uploads, 'full');
   const uploadsDelta = path.join(config.paths.uploads, 'delta');
   const uploadsTmp = path.join(config.paths.uploads, 'tmp');
+  const uploadsTargeted = path.join(config.paths.uploads, 'targeted');
 
   await Promise.all([
     ensureDir(config.paths.data),
@@ -31,6 +32,7 @@ async function bootstrap() {
     ensureDir(uploadsFull),
     ensureDir(uploadsDelta),
     ensureDir(uploadsTmp),
+    ensureDir(uploadsTargeted),
     ensureDir(config.paths.public)
   ]);
 

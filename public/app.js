@@ -22,6 +22,18 @@
     };
   }
 
+  function createTargetedState() {
+    return {
+      releases: [],
+      selectedId: null,
+      file: null,
+      changelog: '',
+      serialInput: '',
+      pending: null,
+      uploadProgress: null
+    };
+  }
+
 const state = {
   siteName: 'DariaOS OTA Console',
   user: null,
@@ -36,6 +48,7 @@ const state = {
     selectedChannel: null,
     builds: [],
     uploading: createUploadState(),
+    targeted: createTargetedState(),
     report: {
       codename: null,
       days: 7,
@@ -69,6 +82,7 @@ function resolveUrl(path) {
     { id: 'dashboard', label: 'Overview', minRole: 'viewer' },
     { id: 'builds', label: 'Builds', minRole: 'viewer' },
     { id: 'upload', label: 'Upload Firmware', minRole: 'maintainer' },
+    { id: 'targeted', label: 'Targeted Releases', minRole: 'maintainer' },
     { id: 'reports', label: 'Reports', minRole: 'viewer' },
     { id: 'users', label: 'User Management', minRole: 'admin' },
     { id: 'profile', label: 'My Profile', minRole: 'viewer' }
@@ -683,6 +697,9 @@ function resolveUrl(path) {
     if (view === 'users' && hasRole('admin')) {
       loadUsers();
     }
+    if (view === 'targeted' && hasRole('maintainer')) {
+      loadTargetedReleases();
+    }
     render();
   }
 
@@ -753,6 +770,7 @@ function resolveUrl(path) {
     state.codenames = [];
     state.builds = [];
     state.uploading = createUploadState();
+    state.targeted = createTargetedState();
     state.report = {
       codename: null,
       days: DEFAULT_REPORT_DAYS,
@@ -1349,6 +1367,9 @@ function resolveUrl(path) {
       case 'upload':
         content.appendChild(renderUpload());
         break;
+      case 'targeted':
+        content.appendChild(renderTargetedReleases());
+        break;
       case 'reports':
         content.appendChild(renderReports());
         break;
@@ -1402,6 +1423,7 @@ function resolveUrl(path) {
       dashboard: 'Overview',
       builds: 'Firmware Builds',
       upload: 'Upload Firmware',
+      targeted: 'Targeted Releases',
       reports: 'Device Reports',
       users: 'User Management',
       profile: 'Account'
@@ -1867,6 +1889,246 @@ function resolveUrl(path) {
 
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
+  }
+
+  async function loadTargetedReleases() {
+    const targeted = state.targeted;
+    if (targeted.pending) return;
+    clearError();
+    targeted.pending = 'load';
+    try {
+      const { releases } = await apiRequest('/api/targeted-releases');
+      targeted.releases = releases;
+      if (!releases.some((release) => release.id === targeted.selectedId)) {
+        targeted.selectedId = releases[0]?.id || null;
+      }
+    } catch (err) {
+      if (state.targeted === targeted) setError(err.message);
+    } finally {
+      targeted.pending = null;
+      if (state.targeted === targeted) render();
+    }
+  }
+
+  async function uploadTargetedRelease() {
+    const targeted = state.targeted;
+    if (targeted.pending || !targeted.file || !targeted.changelog.trim()) return;
+    const body = new FormData();
+    body.append('changelog', targeted.changelog);
+    body.append('firmware', targeted.file);
+    clearError();
+    targeted.pending = 'upload';
+    targeted.uploadProgress = null;
+    render();
+    try {
+      const { release } = await new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('POST', resolveUrl('/api/targeted-releases'));
+        request.responseType = 'json';
+        request.upload.addEventListener('progress', (event) => {
+          if (!event.lengthComputable) return;
+          targeted.uploadProgress = Math.floor(event.loaded * 100 / event.total);
+          const button = document.getElementById('targeted-upload');
+          if (state.targeted === targeted && button) button.textContent = targetedUploadLabel(targeted);
+        });
+        request.addEventListener('load', () => {
+          if (request.status === 201 && request.response?.release) resolve(request.response);
+          else reject(new Error(request.response?.error || `Upload failed (${request.status})`));
+        });
+        request.addEventListener('error', () => reject(new Error('Network error while uploading firmware')));
+        request.send(body);
+      });
+      targeted.releases.unshift(release);
+      targeted.selectedId = release.id;
+      targeted.file = null;
+      targeted.changelog = '';
+      targeted.serialInput = '';
+      if (state.targeted === targeted) setFlash('Targeted release uploaded. Add serials to make it available.', 'success');
+    } catch (err) {
+      if (state.targeted === targeted) setError(err.message);
+    } finally {
+      targeted.pending = null;
+      if (state.targeted === targeted) render();
+    }
+  }
+
+  function targetedUploadLabel(targeted) {
+    if (targeted.pending !== 'upload') return 'Upload release';
+    if (targeted.uploadProgress === null) return 'Uploading…';
+    if (targeted.uploadProgress === 100) return 'Reading firmware metadata…';
+    return `Uploading… ${targeted.uploadProgress}%`;
+  }
+
+  async function changeTargetedSerials(id, changes) {
+    const targeted = state.targeted;
+    if (targeted.pending) return;
+    clearError();
+    targeted.pending = 'serials';
+    render();
+    try {
+      const { release } = await apiRequest(`/api/targeted-releases/${encodeURIComponent(id)}/serials`, {
+        method: 'PATCH',
+        body: changes
+      });
+      targeted.releases = targeted.releases.map((item) => item.id === release.id ? release : item);
+      if (changes.add) targeted.serialInput = '';
+    } catch (err) {
+      if (state.targeted === targeted) setError(err.message);
+    } finally {
+      targeted.pending = null;
+      if (state.targeted === targeted) render();
+    }
+  }
+
+  function renderTargetedReleases() {
+    const targeted = state.targeted;
+    const layout = document.createElement('div');
+    layout.className = 'targeted-layout';
+
+    const upload = document.createElement('form');
+    upload.className = 'card targeted-card';
+    upload.addEventListener('submit', (event) => {
+      event.preventDefault();
+      uploadTargetedRelease();
+    });
+    const uploadTitle = document.createElement('h2');
+    uploadTitle.textContent = 'Upload targeted release';
+    const picker = createFilePicker({
+      buttonLabel: 'Choose firmware ZIP',
+      accept: '.zip',
+      file: targeted.file,
+      onSelect: (file) => {
+        if (!/\.zip$/i.test(file.name)) {
+          targeted.file = null;
+          throw new Error('Choose a firmware ZIP');
+        }
+        targeted.file = file;
+        submit.disabled = !targeted.changelog.trim();
+      },
+      helperText: 'Build information is read from the ZIP.'
+    });
+    picker.querySelector('button').disabled = Boolean(targeted.pending);
+    const changelogLabel = document.createElement('label');
+    changelogLabel.htmlFor = 'targeted-changelog';
+    changelogLabel.textContent = 'Changelog';
+    const changelog = document.createElement('textarea');
+    changelog.id = changelogLabel.htmlFor;
+    changelog.required = true;
+    changelog.value = targeted.changelog;
+    changelog.disabled = Boolean(targeted.pending);
+    changelog.addEventListener('input', () => {
+      targeted.changelog = changelog.value;
+      submit.disabled = !targeted.file || !targeted.changelog.trim();
+    });
+    const submit = document.createElement('button');
+    submit.id = 'targeted-upload';
+    submit.className = 'button';
+    submit.type = 'submit';
+    submit.disabled = Boolean(targeted.pending || !targeted.file || !targeted.changelog.trim());
+    submit.textContent = targetedUploadLabel(targeted);
+    upload.append(uploadTitle, picker, changelogLabel, changelog, submit);
+    layout.append(upload, renderTargetedAssignments());
+    return layout;
+  }
+
+  function renderTargetedAssignments() {
+    const targeted = state.targeted;
+    const card = document.createElement('section');
+    card.className = 'card targeted-card';
+    const title = document.createElement('h2');
+    title.textContent = 'Device assignments';
+    card.appendChild(title);
+
+    const release = targeted.releases.find((item) => item.id === targeted.selectedId);
+    if (!release) {
+      const empty = document.createElement('p');
+      empty.className = 'card-meta';
+      empty.textContent = targeted.pending === 'load' ? 'Loading releases…' : 'Upload a release to assign phone serials.';
+      card.appendChild(empty);
+      return card;
+    }
+
+    const releaseLabel = document.createElement('label');
+    releaseLabel.htmlFor = 'targeted-release';
+    releaseLabel.textContent = 'Release';
+    const select = document.createElement('select');
+    select.id = releaseLabel.htmlFor;
+    select.disabled = Boolean(targeted.pending);
+    for (const item of targeted.releases) {
+      const option = document.createElement('option');
+      const uploaded = new Date(item.createdAt).toLocaleString();
+      option.value = item.id;
+      option.textContent = `${item.codename} / ${item.channel} · ${item.incremental} · ${uploaded}`;
+      select.appendChild(option);
+    }
+    select.value = targeted.selectedId;
+    select.addEventListener('change', () => {
+      targeted.selectedId = select.value;
+      targeted.serialInput = '';
+      clearError();
+      render();
+    });
+    const file = document.createElement('p');
+    file.className = 'card-meta targeted-filename';
+    file.textContent = release.filename;
+    card.append(releaseLabel, select, file);
+
+    const form = document.createElement('form');
+    const label = document.createElement('label');
+    label.htmlFor = 'targeted-serials';
+    label.textContent = 'Serial numbers';
+    const serials = document.createElement('textarea');
+    serials.id = label.htmlFor;
+    serials.rows = 2;
+    serials.placeholder = 'One per line or separated by commas';
+    serials.value = targeted.serialInput;
+    serials.disabled = Boolean(targeted.pending);
+    serials.required = true;
+    const add = document.createElement('button');
+    add.className = 'button';
+    add.type = 'submit';
+    add.textContent = 'Assign serials';
+    add.disabled = Boolean(targeted.pending || !targeted.serialInput.trim());
+    serials.addEventListener('input', () => {
+      targeted.serialInput = serials.value;
+      add.disabled = !serials.value.trim();
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const values = serials.value.trim().split(/[\s,]+/).filter(Boolean);
+      if (values.length) changeTargetedSerials(release.id, { add: values });
+    });
+    form.append(label, serials, add);
+    card.appendChild(form);
+
+    const assigned = document.createElement('h3');
+    assigned.textContent = `Assigned phones (${release.serials.length})`;
+    card.appendChild(assigned);
+    if (!release.serials.length) {
+      const empty = document.createElement('p');
+      empty.className = 'card-meta';
+      empty.textContent = 'This release is available to zero phones.';
+      card.appendChild(empty);
+      return card;
+    }
+    const list = document.createElement('ul');
+    list.className = 'targeted-serials';
+    for (const serial of release.serials) {
+      const item = document.createElement('li');
+      const value = document.createElement('code');
+      value.textContent = serial;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'button secondary';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove serial ${serial}`);
+      remove.disabled = Boolean(targeted.pending);
+      remove.addEventListener('click', () => changeTargetedSerials(release.id, { remove: [serial] }));
+      item.append(value, remove);
+      list.appendChild(item);
+    }
+    card.appendChild(list);
+    return card;
   }
 
   function renderUpload() {

@@ -21,7 +21,7 @@ function resolveFile(filename) {
 
 function streamFile(res, filePath, { filename, start, end } = {}) {
   if (filename) {
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.attachment(filename);
   }
   if (!res.getHeader('Content-Type')) {
     res.setHeader('Content-Type', 'application/zip');
@@ -45,8 +45,7 @@ function streamFile(res, filePath, { filename, start, end } = {}) {
   stream.pipe(res);
 }
 
-async function handleDownload(req, res, filename) {
-  const filePath = resolveFile(filename);
+async function handleDownload(req, res, filename, { filePath = resolveFile(filename), firmware } = {}) {
   if (!filePath) {
     sendJson(res, 404, { error: 'File not found' });
     return;
@@ -62,6 +61,13 @@ async function handleDownload(req, res, filename) {
   const fileSize = stats.size;
   const rangeHeader = req.headers.range;
   const isHeadRequest = req.method === 'HEAD';
+  const fileBasename = path.basename(filename);
+  const download = {
+    file: fileBasename,
+    requestedPath: filename,
+    firmware,
+    ...extractRequestMeta(req)
+  };
   let parsedRange = null;
   if (rangeHeader) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
@@ -95,15 +101,9 @@ async function handleDownload(req, res, filename) {
 
     parsedRange = { start, end };
     const chunkSize = end - start + 1;
-    const fileBasename = path.basename(filename);
     const isInitialRange = start === 0;
     if (!isHeadRequest) {
-      await appendDownloadLog({
-        file: fileBasename,
-        requestedPath: filename,
-        partial: !isInitialRange,
-        ...extractRequestMeta(req)
-      });
+      await appendDownloadLog({ ...download, partial: !isInitialRange });
     }
 
     res.setHeader('Accept-Ranges', 'bytes');
@@ -120,14 +120,8 @@ async function handleDownload(req, res, filename) {
     return;
   }
 
-  const fileBasename = path.basename(filename);
   if (!isHeadRequest) {
-    await appendDownloadLog({
-      file: fileBasename,
-      requestedPath: filename,
-      partial: false,
-      ...extractRequestMeta(req)
-    });
+    await appendDownloadLog({ ...download, partial: false });
   }
 
   res.setHeader('Accept-Ranges', 'bytes');

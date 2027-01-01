@@ -170,6 +170,50 @@ a:hover {
   margin-bottom: 16px;
 }
 
+.targeted-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+.targeted-card {
+  min-width: 0;
+}
+
+.targeted-card .file-picker {
+  margin-bottom: 16px;
+}
+
+.targeted-card .file-picker__name,
+.targeted-filename,
+.targeted-serials code {
+  overflow-wrap: anywhere;
+}
+
+.targeted-card #targeted-serials {
+  min-height: 76px;
+}
+
+.targeted-card h3 {
+  margin: 24px 0 12px;
+}
+
+.targeted-serials {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.targeted-serials li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

@@ -1,10 +1,13 @@
 const catalogStore = require('../stores/catalogStore');
+const targetedReleaseStore = require('../stores/targetedReleaseStore');
 const { appendApiLog } = require('../stores/logStore');
 const config = require('../config');
 const { compareVersions, isNewerThan } = require('../utils/version');
 const { sendJson } = require('./httpUtils');
 const { normalizeDownloadUrl } = require('../utils/url');
 const { isSerialAllowed } = require('../utils/serialAllowlist');
+
+const versionPattern = /^V\d{1,4}\.\d{1,4}\.\d{1,4}\.\d{1,4}\.[A-Za-z0-9]{1,10}$/;
 
 function normalizeChannel(channel) {
   return String(channel || '').toLowerCase();
@@ -46,13 +49,7 @@ function generateFallbackSerial() {
   return `OLDOTA${digits}`;
 }
 
-async function handleOtaRequest(req, res, params) {
-  const codename = params.codename;
-  const channel = normalizeChannel(params.channel);
-  const currentIncremental = params.currentVersion;
-  const providedSerial = typeof params.serial === 'string' ? params.serial.trim() : '';
-  const serial = providedSerial || generateFallbackSerial();
-
+async function decideRegularUpdate(codename, channel, currentIncremental, serial) {
   const builds = await catalogStore.listBuilds(codename, channel);
   const published = builds.filter((b) => b.publish && isSerialAllowed(b, serial));
   const fullBuilds = published.filter((b) => b.type === 'full');
@@ -108,25 +105,31 @@ async function handleOtaRequest(req, res, params) {
     }
   }
 
-  let responsePayloads = [];
-  if (decision.type !== 'none') {
-    responsePayloads = decision.payloads.map((payload) => {
-      const clone = { ...payload };
-      clone.url = normalizeDownloadUrl(clone.url);
-      const updateType = decision.type === 'delta' ? 'delta' : 'full';
-      clone.updatetype = updateType;
-      if (decision.mandatory) {
-        clone.mandatory = true;
-      }
-      return clone;
-    });
-  }
+  return decision;
+}
 
-  if (decision.type === 'none') {
+async function handleOtaRequest(req, res, params) {
+  const codename = params.codename;
+  const channel = normalizeChannel(params.channel);
+  const currentIncremental = params.currentVersion;
+  const providedSerial = typeof params.serial === 'string' ? params.serial.trim() : '';
+  const targeted = await targetedReleaseStore.findForDevice(codename, providedSerial);
+  if (!targeted && !versionPattern.test(currentIncremental)) {
     sendJson(res, 200, { id: null, response: [] });
-  } else {
-    sendJson(res, 200, { id: null, response: responsePayloads });
+    return;
   }
+  const serial = providedSerial || generateFallbackSerial();
+  const decision = targeted
+    ? { type: 'full', payloads: [targeted.payload], mandatory: false }
+    : await decideRegularUpdate(codename, channel, currentIncremental, serial);
+
+  const responsePayloads = decision.payloads.map((payload) => ({
+    ...payload,
+    url: normalizeDownloadUrl(payload.url),
+    updatetype: decision.type,
+    ...(decision.mandatory ? { mandatory: true } : {})
+  }));
+  sendJson(res, 200, { id: null, response: responsePayloads });
 
   const headers = extractHeaders(req);
   const logEntry = {
